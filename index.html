@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="AI Service Team Multi-Agent 智慧客服協作系統學生專題 Demo">
+  <title>AI Service Team｜Multi-Agent 智慧客服協作系統</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="background-glow glow-one"></div>
+  <div class="background-glow glow-two"></div>
+
+  <header class="site-header">
+    <a class="brand" href="#" aria-label="AI Service Team 首頁">
+      <span class="brand-mark" aria-hidden="true">AI</span>
+      <span>
+        <strong>AI Service Team</strong>
+        <small>Multi-Agent 智慧客服協作系統</small>
+      </span>
+    </a>
+    <div class="header-actions">
+      <div id="systemStatus" class="online-badge" title="正在確認後端模式"><span></span><span class="status-label">連線中...</span></div>
+      <button id="themeToggle" class="theme-toggle" type="button" aria-label="切換為淺色模式" aria-pressed="true">
+        <span class="theme-icon" aria-hidden="true">☀️</span>
+        <span class="theme-label">淺色模式</span>
+      </button>
+    </div>
+  </header>
+
+  <section class="dashboard-strip" aria-label="系統特色">
+    <div class="dashboard-item">
+      <span class="dashboard-icon" aria-hidden="true">◎</span>
+      <div><strong>3 個 AI Agents</strong><small>專業分工協作</small></div>
+    </div>
+    <div class="dashboard-item">
+      <span class="dashboard-icon" aria-hidden="true">▤</span>
+      <div><strong>FAQ 知識庫</strong><small>快速比對解答</small></div>
+    </div>
+    <div class="dashboard-item">
+      <span class="dashboard-icon" aria-hidden="true">✦</span>
+      <div><strong>即時問題分析</strong><small>清楚呈現流程</small></div>
+    </div>
+  </section>
+
+  <main class="app-layout">
+    <section class="panel chat-panel" aria-labelledby="chat-title">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">CUSTOMER SUPPORT</p>
+          <h1 id="chat-title">AI 智慧客服</h1>
+        </div>
+        <button id="clearButton" class="icon-button" type="button" aria-label="清除聊天紀錄" title="清除聊天紀錄">↻</button>
+      </div>
+
+      <div id="chatMessages" class="chat-messages" aria-live="polite" aria-label="聊天紀錄">
+        <article class="message ai-message">
+          <div class="avatar ai-avatar" aria-hidden="true">AI</div>
+          <div>
+            <div class="message-meta">AI 客服小幫手 <time>現在</time></div>
+            <div class="message-bubble">
+              👋 您好，我是 AI Service Team。請告訴我您遇到的問題，我會召集三位 Agent 一起為您找出解決方法。
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="suggestions" aria-label="常見問題範例">
+        <button type="button" data-question="我的印表機一直閃紅燈，不能列印。">印表機閃紅燈</button>
+        <button type="button" data-question="我一直無法登入帳號。">無法登入</button>
+        <button type="button" data-question="設備按下電源後完全沒反應。">設備無法開機</button>
+        <button type="button" data-question="電腦連不上 Wi-Fi。">網路無法連線</button>
+      </div>
+
+      <form id="chatForm" class="chat-form">
+        <label class="sr-only" for="questionInput">輸入您的問題</label>
+        <textarea id="questionInput" rows="1" maxlength="300" placeholder="請描述您遇到的問題..." required></textarea>
+        <button id="sendButton" class="send-button" type="submit">
+          <span>傳送</span><span aria-hidden="true">➤</span>
+        </button>
+      </form>
+      <p class="input-hint">按 Enter 傳送，Shift + Enter 換行</p>
+    </section>
+
+    <aside class="panel agent-panel" aria-labelledby="agent-title">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">LIVE WORKFLOW</p>
+          <h2 id="agent-title">Agent 工作狀態</h2>
+        </div>
+        <span id="progressCount" class="progress-count">0 / 3</span>
+      </div>
+
+      <div class="agent-list">
+        <article class="agent-card" data-agent="classifier">
+          <div class="agent-icon purple" aria-hidden="true">🏷️</div>
+          <div class="agent-content">
+            <div class="agent-title-row"><h3>分類 Agent</h3><span class="status-dot"></span></div>
+            <p class="agent-description">判斷問題類型與處理方向</p>
+            <p class="agent-status">等待任務</p>
+            <div class="progress-bar"><span></span></div>
+          </div>
+        </article>
+
+        <div class="flow-arrow" aria-hidden="true">↓</div>
+
+        <article class="agent-card" data-agent="searcher">
+          <div class="agent-icon cyan" aria-hidden="true">🔍</div>
+          <div class="agent-content">
+            <div class="agent-title-row"><h3>搜尋 Agent</h3><span class="status-dot"></span></div>
+            <p class="agent-description">搜尋內建 FAQ 知識庫</p>
+            <p class="agent-status">等待任務</p>
+            <div class="progress-bar"><span></span></div>
+          </div>
+        </article>
+
+        <div class="flow-arrow" aria-hidden="true">↓</div>
+
+        <article class="agent-card" data-agent="answerer">
+          <div class="agent-icon blue" aria-hidden="true">🤖</div>
+          <div class="agent-content">
+            <div class="agent-title-row"><h3>回答 Agent</h3><span class="status-dot"></span></div>
+            <p class="agent-description">整合資料並產生客服回答</p>
+            <p class="agent-status">等待任務</p>
+            <div class="progress-bar"><span></span></div>
+          </div>
+        </article>
+      </div>
+
+      <div class="workflow-summary">
+        <span class="summary-icon" aria-hidden="true">✦</span>
+        <div><strong id="summaryTitle">準備就緒</strong><p id="summaryText">輸入問題後，三位 Agent 將依序合作。</p></div>
+      </div>
+    </aside>
+  </main>
+
+  <footer>Student Project Demo · FAQ 資料僅供展示</footer>
+  <script src="script.js"></script>
+</body>
+</html>
