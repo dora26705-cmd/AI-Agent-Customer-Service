@@ -1,8 +1,10 @@
 """Demo Mode 完整核心測試。執行：python -m unittest -v"""
 
 import unittest
+from pathlib import Path
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 from app import (
     INSUFFICIENT_MESSAGE,
@@ -15,6 +17,7 @@ from app import (
     request_history,
     run_pipeline,
     search_faq,
+    app,
 )
 from faq_data import FAQ_DATA
 
@@ -136,7 +139,7 @@ class DiagnosticFollowUpTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_follow_up("印表機紅燈", "印表機紅燈", "持續亮著還是閃爍")
 
     async def test_06_computer_no_sound(self):
-        await self.assert_follow_up("電腦沒有聲音", "喇叭沒有聲音", "接上耳機後是否有聲音")
+        await self.assert_follow_up("電腦沒有聲音", "喇叭沒有聲音", "耳機是否有聲音")
 
     async def test_07_microphone_no_sound(self):
         await self.assert_follow_up("麥克風沒有聲音", "麥克風沒有聲音", "其他程式是否也無法使用麥克風")
@@ -154,12 +157,89 @@ class DiagnosticFollowUpTests(unittest.IsolatedAsyncioTestCase):
         first = await run_pipeline("網路速度很慢")
         second = await run_pipeline("其他設備也很慢", first.conversation_context or "")
         self.assertEqual(second.search.results[0].title, "網路速度很慢")
-        self.assertIn("重新啟動路由器後", second.answer)
+        self.assertIn("請重新啟動路由器", second.answer)
 
     async def test_12_faq_without_follow_up_uses_category_fallback(self):
         result = await run_pipeline("磁碟空間不足")
         self.assertEqual(result.search.results[0].title, "磁碟空間不足")
         self.assertIn("整台電腦都受影響", result.answer)
+
+
+class MultiTurnDiagnosticStateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_network_four_turn_flow_has_no_repeated_steps(self):
+        first = await run_pipeline("網路速度很慢")
+        self.assertIn("其他設備", first.answer)
+
+        second = await run_pipeline("其他設備也很慢", first.conversation_context)
+        self.assertIn("請重新啟動路由器", second.answer)
+        self.assertNotIn("確認其他設備", second.answer)
+
+        third = await run_pipeline("重新啟動沒有改善", second.conversation_context)
+        self.assertIn("靠近路由器", third.answer)
+        self.assertNotIn("請重新啟動路由器", third.answer)
+        self.assertNotIn("確認其他設備", third.answer)
+
+        fourth = await run_pipeline("靠近路由器還是很慢", third.conversation_context)
+        self.assertTrue(fourth.diagnosis_complete)
+        self.assertFalse(fourth.needs_follow_up)
+        self.assertIn("網路服務商", fourth.answer)
+        self.assertNotIn("請重新啟動路由器", fourth.answer)
+
+        self.assertEqual(second.conversation_context.stage, 2)
+        self.assertEqual(third.conversation_context.stage, 3)
+        self.assertEqual(len(third.conversation_context.asked_questions), 3)
+        self.assertEqual(len(set(third.conversation_context.asked_questions)), 3)
+
+    async def assert_three_turn_flow(self, issue: str, reply: str, next_step: str):
+        first = await run_pipeline(issue)
+        second = await run_pipeline(reply, first.conversation_context)
+        self.assertEqual(second.search.results[0].title, first.search.results[0].title)
+        self.assertIn(next_step, second.answer)
+        self.assertNotIn(first.conversation_context.asked_questions[0], second.answer)
+        third = await run_pipeline("處理後還是不行", second.conversation_context)
+        self.assertTrue(third.diagnosis_complete)
+        self.assertFalse(third.needs_follow_up)
+
+    async def test_printer_progresses_without_repeating_panel_question(self):
+        await self.assert_three_turn_flow("印表機無法列印", "面板沒有錯誤", "重新連接 USB")
+
+    async def test_no_sound_progresses_without_repeating_headphone_question(self):
+        await self.assert_three_turn_flow("電腦沒有聲音", "耳機也沒有聲音", "正確輸出裝置")
+
+    async def test_charging_progresses_without_repeating_cable_question(self):
+        await self.assert_three_turn_flow("設備無法充電", "已經換過線和插座", "檢查充電孔")
+
+    async def test_bluetooth_progresses_without_repeating_search_question(self):
+        await self.assert_three_turn_flow("藍牙無法連線", "其他手機也找不到", "刪除舊配對紀錄")
+
+    async def test_login_progresses_without_repeating_error_question(self):
+        await self.assert_three_turn_flow("帳號無法登入", "顯示登入失敗", "鍵盤大小寫")
+
+
+class FrontendRegressionTests(unittest.TestCase):
+    def test_clear_chat_resets_conversation_state(self):
+        script = Path("script.js").read_text(encoding="utf-8")
+        self.assertIn("conversationContext = null;", script)
+
+    def test_theme_and_responsive_styles_remain(self):
+        script = Path("script.js").read_text(encoding="utf-8")
+        styles = Path("style.css").read_text(encoding="utf-8")
+        self.assertIn("localStorage.setItem(\"ai-service-theme\"", script)
+        self.assertIn("@media", styles)
+
+
+class ApiConversationStateTests(unittest.TestCase):
+    def test_structured_context_round_trips_as_json(self):
+        request_history.clear()
+        with TestClient(app) as client:
+            first = client.post("/api/chat", json={"question": "網路速度很慢", "context": None}).json()
+            second = client.post(
+                "/api/chat",
+                json={"question": "其他設備也很慢", "context": first["conversation_context"]},
+            ).json()
+        self.assertEqual(first["conversation_context"]["stage"], 1)
+        self.assertEqual(second["conversation_context"]["stage"], 2)
+        self.assertIn("重新啟動路由器", second["answer"])
 
 
 class SafetyTests(unittest.TestCase):

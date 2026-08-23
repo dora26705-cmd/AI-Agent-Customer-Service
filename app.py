@@ -57,9 +57,19 @@ CONTEXT_FOLLOW_UP_RULES = {
 }
 
 
+class ConversationState(BaseModel):
+    original_question: str = Field(max_length=MAX_CONTEXT_LENGTH)
+    issue_title: str | None = Field(default=None, max_length=100)
+    category: str | None = Field(default=None, max_length=50)
+    provided_steps: list[str] = Field(default_factory=list, max_length=12)
+    asked_questions: list[str] = Field(default_factory=list, max_length=12)
+    latest_answer: str | None = Field(default=None, max_length=MAX_QUESTION_LENGTH)
+    stage: int = Field(default=0, ge=0, le=20)
+
+
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=MAX_QUESTION_LENGTH)
-    context: str | None = Field(default=None, max_length=MAX_CONTEXT_LENGTH)
+    context: ConversationState | str | None = None
 
 
 class Classification(BaseModel):
@@ -88,7 +98,8 @@ class ChatResponse(BaseModel):
     search: SearchResult
     answer: str
     needs_follow_up: bool = False
-    conversation_context: str | None = None
+    conversation_context: ConversationState | None = None
+    diagnosis_complete: bool = False
 
 
 app = FastAPI(title="AI Service Team", version="2.0.0")
@@ -287,6 +298,69 @@ def diagnostic_follow_up(
     )
 
 
+def faq_by_title(title: str | None) -> dict | None:
+    return next((faq for faq in FAQ_DATA if faq["title"] == title), None)
+
+
+def context_text(context: ConversationState | str | None) -> str:
+    if isinstance(context, ConversationState):
+        parts = [context.original_question, context.issue_title or "", context.latest_answer or ""]
+        return " ".join(part for part in parts if part)[-MAX_CONTEXT_LENGTH:]
+    return (context or "").strip()[-MAX_CONTEXT_LENGTH:]
+
+
+def new_conversation_state(question: str, top: FAQMatch, asked_question: str) -> ConversationState:
+    return ConversationState(
+        original_question=question,
+        issue_title=top.title,
+        category=top.category,
+        provided_steps=[],
+        asked_questions=[asked_question],
+        stage=1,
+    )
+
+
+def continue_diagnosis(
+    question: str,
+    state: ConversationState,
+    faq: dict,
+) -> tuple[str, bool, ConversationState | None, bool]:
+    """依狀態只提供下一個尚未出現的診斷步驟。"""
+    steps = faq.get("diagnostic_steps", [])
+    if state.stage >= len(steps):
+        return (
+            "目前已完成知識庫內的初步檢查，建議聯絡真人客服並提供設備型號與目前狀況。",
+            False,
+            None,
+            True,
+        )
+
+    step = steps[state.stage]
+    lead = step.get("lead", "了解，那我們繼續確認下一項。")
+    instruction = step.get("instruction")
+    question_text = step.get("question")
+    resolution = step.get("resolution")
+    parts = [lead]
+    if instruction and instruction not in state.provided_steps:
+        parts.append(instruction)
+    if question_text and question_text not in state.asked_questions:
+        parts.append(question_text)
+    if resolution:
+        parts.append(resolution)
+
+    complete = bool(resolution) or not question_text
+    if complete:
+        return "".join(parts), False, None, True
+
+    next_state = state.model_copy(deep=True)
+    next_state.latest_answer = question
+    next_state.stage += 1
+    if instruction:
+        next_state.provided_steps.append(instruction)
+    next_state.asked_questions.append(question_text)
+    return "".join(parts), True, next_state, False
+
+
 def build_answer(
     question: str,
     classification: Classification,
@@ -311,29 +385,50 @@ def build_context(previous: str, question: str) -> str:
     return combined[-MAX_CONTEXT_LENGTH:]
 
 
-async def run_pipeline(question: str, context: str = "") -> ChatResponse:
+async def run_pipeline(
+    question: str,
+    context: ConversationState | dict | str | None = None,
+) -> ChatResponse:
     question = normalize_question(question)
-    context = context.strip()[:MAX_CONTEXT_LENGTH]
-    combined = f"{context} {question}".strip()
+    if isinstance(context, dict):
+        context = ConversationState.model_validate(context)
+    context_value = context_text(context)
+    combined = f"{context_value} {question}".strip()
     classification = demo_classify(combined)
 
-    if not is_support_question(question, context):
+    if not is_support_question(question, context_value):
         return ChatResponse(
             classification=classification,
             search=SearchResult(title="非客服問題", matched_count=0, results=[]),
             answer=UNRELATED_MESSAGE,
         )
 
-    search = search_faq(question, classification, context)
+    search = search_faq(question, classification, context_value)
+
+    if isinstance(context, ConversationState) and context.issue_title:
+        active_faq = faq_by_title(context.issue_title)
+        if active_faq and active_faq.get("diagnostic_steps"):
+            active_classification = demo_classify(context.original_question)
+            search = search_faq(context.original_question, active_classification)
+            answer, needs_more, next_state, complete = continue_diagnosis(question, context, active_faq)
+            return ChatResponse(
+                classification=active_classification,
+                search=search,
+                answer=answer,
+                needs_follow_up=needs_more,
+                conversation_context=next_state,
+                diagnosis_complete=complete,
+            )
+
     top_score = search.results[0].score if search.results else 0.0
     if top_score < CONFIDENCE_THRESHOLD:
-        if not context:
+        if not context_value:
             return ChatResponse(
                 classification=classification,
                 search=search,
                 answer=build_follow_up(classification),
                 needs_follow_up=True,
-                conversation_context=build_context("", question),
+                conversation_context=ConversationState(original_question=question),
             )
         return ChatResponse(
             classification=classification,
@@ -341,13 +436,38 @@ async def run_pipeline(question: str, context: str = "") -> ChatResponse:
             answer=INSUFFICIENT_MESSAGE,
         )
 
-    answer, should_follow_up = build_answer(question, classification, search, context)
+    top = search.results[0]
+    top_faq = faq_by_title(top.title)
+    diagnostic_steps = top_faq.get("diagnostic_steps", []) if top_faq else []
+    if diagnostic_steps and not needs_disambiguation(question, search):
+        first = diagnostic_steps[0]
+        first_question = first["question"]
+        intro = first.get("lead", f"看起來是「{top.title}」的情況。")
+        answer = f"{intro}{first_question}"
+        return ChatResponse(
+            classification=classification,
+            search=search,
+            answer=answer,
+            needs_follow_up=True,
+            conversation_context=new_conversation_state(question, top, first_question),
+        )
+
+    answer, should_follow_up = build_answer(question, classification, search, context_value)
     return ChatResponse(
         classification=classification,
         search=search,
         answer=answer,
         needs_follow_up=should_follow_up,
-        conversation_context=build_context(context, question) if should_follow_up else None,
+        conversation_context=(
+            ConversationState(
+                original_question=build_context(context_value, question),
+                issue_title=top.title,
+                category=top.category,
+                latest_answer=question,
+            )
+            if should_follow_up
+            else None
+        ),
     )
 
 
@@ -370,7 +490,7 @@ async def api_status() -> dict[str, str | int]:
 async def api_chat(payload: ChatRequest, request: Request) -> ChatResponse:
     client_ip = request.client.host if request.client else "unknown"
     check_rate_limit(client_ip)
-    return await run_pipeline(payload.question, payload.context or "")
+    return await run_pipeline(payload.question, payload.context)
 
 
 @app.get("/", include_in_schema=False)

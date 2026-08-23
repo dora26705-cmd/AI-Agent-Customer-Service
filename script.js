@@ -141,7 +141,12 @@ async function processQuestion(question) {
     await wait(280);
     startAgent(2, "生成回答中...", "回答 Agent 正在根據分類與 FAQ 整理解決方案。");
     await wait(520);
-    finishAgent(2, data.needs_follow_up ? "已產生診斷追問" : "已產生處理建議");
+    const answerStatus = data.diagnosis_complete
+      ? "已完成初步診斷"
+      : data.needs_follow_up
+        ? (conversationContext ? "已產生下一個診斷步驟" : "已產生診斷追問")
+        : "已產生處理建議";
+    finishAgent(2, answerStatus);
 
     typingMessage.querySelector(".message-bubble").textContent = data.answer;
     conversationContext = data.needs_follow_up ? data.conversation_context : null;
