@@ -87,6 +87,31 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.needs_follow_up)
         self.assertLess(result.search.matched_count, 2)
 
+    async def test_vague_network_question_gives_common_steps_and_choice(self):
+        result = await run_pipeline("網路怪怪的")
+        self.assertTrue(result.needs_follow_up)
+        self.assertIn("完全無法連線", result.answer)
+        self.assertNotIn("網路速度很慢」有關", result.answer)
+
+    async def test_vague_printer_question_does_not_combine_three_answers(self):
+        result = await run_pipeline("印表機有問題")
+        self.assertTrue(result.needs_follow_up)
+        self.assertIn("無法列印", result.answer)
+        self.assertLessEqual(result.answer.count("\n1."), 1)
+
+    async def test_computer_no_sound_uses_only_best_answer(self):
+        result = await run_pipeline("電腦沒聲音")
+        self.assertFalse(result.needs_follow_up)
+        self.assertEqual(result.search.results[0].title, "喇叭沒有聲音")
+        self.assertIn("看起來是「喇叭沒有聲音」", result.answer)
+        self.assertNotIn(result.search.results[1].answer, result.answer)
+
+    async def test_phone_cannot_charge_uses_only_best_answer(self):
+        result = await run_pipeline("手機充不了電")
+        self.assertFalse(result.needs_follow_up)
+        self.assertEqual(result.search.results[0].title, "設備無法充電")
+        self.assertLessEqual(result.answer.count("\n") + 1, 9)
+
 
 class SafetyTests(unittest.TestCase):
     def test_blank_input(self):

@@ -191,18 +191,77 @@ def build_follow_up(classification: Classification) -> str:
     )
 
 
-def build_answer(classification: Classification, search: SearchResult) -> str:
-    top = search.results[0]
-    alternatives = [result.title for result in search.results[1:] if result.category == top.category]
-    opening = f"看起來較接近「{top.title}」"
-    if alternatives:
-        opening += f"，也可能和「{'、'.join(alternatives)}」有關"
-    steps = [result.answer.rstrip("。") for result in search.results[:3]]
-    numbered = "\n".join(f"{index}. {step}" for index, step in enumerate(steps, start=1))
-    return (
-        f"{opening}。你可以先依序確認：\n\n{numbered}\n\n"
-        "如果仍然無法解決，可以告訴我設備型號與畫面上的錯誤訊息。"
+def needs_disambiguation(question: str, search: SearchResult) -> bool:
+    """候選相近或問法過於籠統時，先釐清症狀，不一次塞入多套答案。"""
+    if len(search.results) < 2:
+        return False
+    top, second = search.results[:2]
+    same_category = top.category == second.category
+    close_scores = top.score - second.score <= 8
+    vague_markers = ("怪怪", "有問題", "不能用", "不正常", "怪異", "壞了", "有狀況")
+    vague_question = any(marker in question.lower() for marker in vague_markers)
+    return same_category and (close_scores or vague_question)
+
+
+def ambiguity_response(category: str) -> str:
+    responses = {
+        "網路": (
+            "我們先做兩個基本檢查：\n\n"
+            "1. 確認 Wi-Fi 或網路線已正確連接。\n"
+            "2. 關閉再開啟網路功能，並觀察其他設備是否正常。\n\n"
+            "請問是完全無法連線、網路速度很慢，還是會經常斷線？"
+        ),
+        "印表機": (
+            "我們先做兩個基本檢查：\n\n"
+            "1. 確認印表機已開機，USB 或 Wi-Fi 連線正常。\n"
+            "2. 查看面板是否亮燈或顯示錯誤訊息。\n\n"
+            "請問是完全無法列印、一直亮紅燈，還是有卡紙或列印不清楚？"
+        ),
+        "電腦": (
+            "請先重新啟動電腦，並拔除不必要的外接設備。\n\n"
+            "請問是無法開機、畫面卡住、速度很慢，還是哪個功能不能使用？"
+        ),
+        "手機": (
+            "請先重新啟動手機，並確認電量與網路連線。\n\n"
+            "請問是開機、充電、觸控、通話，還是哪個功能出現問題？"
+        ),
+    }
+    return responses.get(
+        category,
+        "請先重新啟動設備並確認連線。可以再告訴我哪個功能不能使用，以及是否有錯誤訊息嗎？",
     )
+
+
+def answer_steps(answer: str) -> list[str]:
+    """將第一名 FAQ 整理為最多三個簡短步驟。"""
+    parts = [part.strip() for part in re.split(r"[，；。]", answer) if part.strip()]
+    steps: list[str] = []
+    index = 0
+    while index < len(parts) and len(steps) < 3:
+        part = parts[index]
+        if part.startswith(("若", "如果")) and index + 1 < len(parts):
+            part = f"{part}，{parts[index + 1]}"
+            index += 1
+        part = re.sub(r"^並", "", part)
+        steps.append(part)
+        index += 1
+    if len(steps) == 1:
+        steps.append("完成後重新操作一次，確認問題是否改善")
+    return steps
+
+
+def build_answer(question: str, classification: Classification, search: SearchResult) -> tuple[str, bool]:
+    if needs_disambiguation(question, search):
+        return ambiguity_response(classification.category), True
+
+    top = search.results[0]
+    steps = answer_steps(top.answer)
+    numbered = "\n".join(f"{index}. {step}" for index, step in enumerate(steps, start=1))
+    answer = (
+        f"看起來是「{top.title}」的情況。你可以先試試：\n\n{numbered}\n\n"
+        "完成後如果還是不行，請告訴我畫面上的錯誤訊息。"
+    )
+    return answer, False
 
 
 def build_context(previous: str, question: str) -> str:
@@ -240,10 +299,13 @@ async def run_pipeline(question: str, context: str = "") -> ChatResponse:
             answer=INSUFFICIENT_MESSAGE,
         )
 
+    answer, should_follow_up = build_answer(question, classification, search)
     return ChatResponse(
         classification=classification,
         search=search,
-        answer=build_answer(classification, search),
+        answer=answer,
+        needs_follow_up=should_follow_up,
+        conversation_context=build_context(context, question) if should_follow_up else None,
     )
 
 
