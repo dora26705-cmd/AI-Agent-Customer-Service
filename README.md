@@ -13,12 +13,14 @@
 ## Agent 說明
 
 1. **分類 Agent**：整理使用者問題，輸出問題類型、摘要與關鍵字。
-2. **搜尋 Agent**：使用原始問題和分類結果，搜尋本地 FAQ 知識庫。
-3. **回答 Agent**：使用原始問題、分類結果與 FAQ Context 產生最後回答。
+2. **搜尋 Agent**：使用原始問題、分類與上一輪 Context，從 58 筆 FAQ 選出 Top 3。
+3. **回答 Agent**：根據最高分 FAQ 與相關結果，整理成自然的步驟式回答。
 
 ## Agent Pipeline
 
 本專案固定使用免費的 **Demo Mode**，不呼叫 OpenAI API，也不需要 API Key。分類結果會成為搜尋 Agent 的 Context；搜尋結果再交給回答 Agent 整理。流程位於 `app.py` 的 `run_pipeline()`。
+
+搜尋分數綜合關鍵字、aliases、部分字串、雙字組重疊與 Python `difflib.SequenceMatcher` 相似度。分數低於門檻時不會硬套 FAQ：第一次會追問設備或錯誤資訊，下一輪會帶入前一個問題重新搜尋。一般聊天或非客服問題則會顯示服務範圍提示。
 
 ## Windows 本機安裝
 
@@ -46,7 +48,7 @@ python -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m unittest -v
 ```
 
-測試包含 Demo Pipeline、FAQ 搜尋、未知問題 fallback、空白輸入及過長輸入。
+測試包含精確與模糊搜尋、同義詞、錯字、Top 3、追問 Context、非客服問題、fallback、Rate Limit 與輸入限制。
 
 ## 安全機制
 
@@ -76,6 +78,7 @@ Push 前請執行 `git status` 與 `git diff --cached`，確認 `.env*`、API Ke
 ```text
 b1443009/
 ├─ app.py             # FastAPI、Agent Pipeline、FAQ、Rate Limit
+├─ faq_data.py        # 58 筆本地 FAQ、關鍵字與 aliases
 ├─ index.html         # 現有網頁結構
 ├─ style.css          # 明暗主題與響應式 UI
 ├─ script.js          # 聊天、動畫、主題與 API 串接

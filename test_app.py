@@ -1,41 +1,112 @@
-"""不需要 API Key 的後端核心測試。執行：python -m unittest -v"""
+"""Demo Mode 完整核心測試。執行：python -m unittest -v"""
 
 import unittest
 
-from app import (  # noqa: E402
+from fastapi import HTTPException
+
+from app import (
+    INSUFFICIENT_MESSAGE,
     MAX_QUESTION_LENGTH,
+    RATE_LIMIT_REQUESTS,
+    UNRELATED_MESSAGE,
+    check_rate_limit,
     demo_classify,
     normalize_question,
+    request_history,
     run_pipeline,
     search_faq,
 )
+from faq_data import FAQ_DATA
+
+
+class KnowledgeBaseTests(unittest.TestCase):
+    def test_faq_has_at_least_fifty_items(self):
+        self.assertGreaterEqual(len(FAQ_DATA), 50)
+        for faq in FAQ_DATA:
+            self.assertTrue({"category", "title", "keywords", "aliases", "answer"} <= faq.keys())
+
+    def test_exact_faq_match(self):
+        classification = demo_classify("印表機紅燈")
+        result = search_faq("印表機紅燈", classification)
+        self.assertEqual(result.results[0].title, "印表機紅燈")
+
+    def test_alias_match(self):
+        classification = demo_classify("網路怪怪的")
+        result = search_faq("網路怪怪的", classification)
+        self.assertEqual(result.results[0].title, "網路無法連線")
+
+    def test_synonym_match(self):
+        classification = demo_classify("我的電池掉很快")
+        result = search_faq("我的電池掉很快", classification)
+        self.assertEqual(result.results[0].title, "手機耗電太快")
+
+    def test_typo_and_partial_text_match(self):
+        classification = demo_classify("印表機不能烈印")
+        result = search_faq("印表機不能烈印", classification)
+        self.assertEqual(result.results[0].title, "印表機無法列印")
+
+    def test_top_three_search(self):
+        classification = demo_classify("我的印表機突然不能印而且一直亮紅燈")
+        result = search_faq("我的印表機突然不能印而且一直亮紅燈", classification)
+        self.assertEqual(result.matched_count, 3)
+        self.assertEqual(result.results[0].title, "印表機紅燈")
+        self.assertGreaterEqual(result.results[0].score, result.results[1].score)
 
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):
-    def test_classifier_and_search(self):
-        result = demo_classify("我的印表機一直閃紅燈，不能列印。")
-        self.assertEqual(result.category, "設備故障")
-        search = search_faq("我的印表機一直閃紅燈，不能列印。", result)
-        self.assertEqual(search.title, "印表機紅燈")
-
-    async def test_demo_pipeline(self):
-        result = await run_pipeline("我無法登入帳號")
+    async def test_demo_mode_answer(self):
+        result = await run_pipeline("WiFi連不上")
         self.assertEqual(result.mode, "demo")
-        self.assertEqual(result.classification.category, "帳號問題")
-        self.assertTrue(result.answer)
+        self.assertFalse(result.needs_follow_up)
+        self.assertIn("Wi-Fi", result.answer)
 
-    async def test_unknown_question_uses_human_support_fallback(self):
-        result = await run_pipeline("想詢問完全沒有收錄的特殊服務")
+    async def test_vague_support_question_asks_follow_up(self):
+        result = await run_pipeline("我的設備不能用了")
+        self.assertTrue(result.needs_follow_up)
+        self.assertTrue(result.conversation_context)
+        self.assertIn("哪一種設備", result.answer)
+
+    async def test_follow_up_uses_previous_context(self):
+        first = await run_pipeline("我的設備不能用了")
+        second = await run_pipeline("是印表機，而且一直亮紅燈", first.conversation_context or "")
+        self.assertFalse(second.needs_follow_up)
+        self.assertEqual(second.search.results[0].title, "印表機紅燈")
+
+    async def test_low_relevance_after_context_uses_insufficient_message(self):
+        result = await run_pipeline("還是不能用", "一台掃描器發生未知問題")
+        self.assertFalse(result.needs_follow_up)
+        self.assertEqual(result.answer, INSUFFICIENT_MESSAGE)
+
+    async def test_unrelated_question_is_rejected(self):
+        result = await run_pipeline("今天天氣如何")
+        self.assertEqual(result.answer, UNRELATED_MESSAGE)
         self.assertEqual(result.search.matched_count, 0)
-        self.assertEqual(result.answer, "目前資料不足，建議聯絡真人客服。")
 
+    async def test_unknown_customer_issue_does_not_force_faq(self):
+        result = await run_pipeline("有個設備出現從沒看過的狀況")
+        self.assertTrue(result.needs_follow_up)
+        self.assertLess(result.search.matched_count, 2)
+
+
+class SafetyTests(unittest.TestCase):
     def test_blank_input(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(HTTPException):
             normalize_question("   ")
 
-    def test_too_long_input(self):
-        with self.assertRaises(Exception):
+    def test_three_hundred_character_limit(self):
+        self.assertEqual(len(normalize_question("測" * MAX_QUESTION_LENGTH)), MAX_QUESTION_LENGTH)
+        with self.assertRaises(HTTPException):
             normalize_question("測" * (MAX_QUESTION_LENGTH + 1))
+
+    def test_rate_limit(self):
+        client = "unit-test-client"
+        request_history.pop(client, None)
+        for _ in range(RATE_LIMIT_REQUESTS):
+            check_rate_limit(client)
+        with self.assertRaises(HTTPException) as caught:
+            check_rate_limit(client)
+        self.assertEqual(caught.exception.status_code, 429)
+        request_history.pop(client, None)
 
 
 if __name__ == "__main__":
