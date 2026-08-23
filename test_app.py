@@ -57,7 +57,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_demo_mode_answer(self):
         result = await run_pipeline("WiFi連不上")
         self.assertEqual(result.mode, "demo")
-        self.assertFalse(result.needs_follow_up)
+        self.assertTrue(result.needs_follow_up)
         self.assertIn("Wi-Fi", result.answer)
 
     async def test_vague_support_question_asks_follow_up(self):
@@ -69,7 +69,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_follow_up_uses_previous_context(self):
         first = await run_pipeline("我的設備不能用了")
         second = await run_pipeline("是印表機，而且一直亮紅燈", first.conversation_context or "")
-        self.assertFalse(second.needs_follow_up)
+        self.assertTrue(second.needs_follow_up)
         self.assertEqual(second.search.results[0].title, "印表機紅燈")
 
     async def test_low_relevance_after_context_uses_insufficient_message(self):
@@ -101,16 +101,65 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_computer_no_sound_uses_only_best_answer(self):
         result = await run_pipeline("電腦沒聲音")
-        self.assertFalse(result.needs_follow_up)
+        self.assertTrue(result.needs_follow_up)
         self.assertEqual(result.search.results[0].title, "喇叭沒有聲音")
         self.assertIn("看起來是「喇叭沒有聲音」", result.answer)
         self.assertNotIn(result.search.results[1].answer, result.answer)
 
     async def test_phone_cannot_charge_uses_only_best_answer(self):
         result = await run_pipeline("手機充不了電")
-        self.assertFalse(result.needs_follow_up)
+        self.assertTrue(result.needs_follow_up)
         self.assertEqual(result.search.results[0].title, "設備無法充電")
         self.assertLessEqual(result.answer.count("\n") + 1, 9)
+
+
+class DiagnosticFollowUpTests(unittest.IsolatedAsyncioTestCase):
+    async def assert_follow_up(self, question: str, title: str, expected: str):
+        result = await run_pipeline(question)
+        self.assertEqual(result.search.results[0].title, title)
+        self.assertTrue(result.needs_follow_up)
+        self.assertIn(expected, result.answer)
+
+    async def test_01_slow_network(self):
+        await self.assert_follow_up("網路速度很慢", "網路速度很慢", "其他設備是否也有相同情況")
+
+    async def test_02_network_cannot_connect(self):
+        await self.assert_follow_up("網路無法連線", "網路無法連線", "其他設備能不能正常上網")
+
+    async def test_03_network_disconnects(self):
+        await self.assert_follow_up("網路經常斷線", "網路經常斷線", "其他設備是否也會一起斷線")
+
+    async def test_04_printer_cannot_print(self):
+        await self.assert_follow_up("印表機無法列印", "印表機無法列印", "面板是否有亮燈")
+
+    async def test_05_printer_red_light(self):
+        await self.assert_follow_up("印表機紅燈", "印表機紅燈", "持續亮著還是閃爍")
+
+    async def test_06_computer_no_sound(self):
+        await self.assert_follow_up("電腦沒有聲音", "喇叭沒有聲音", "接上耳機後是否有聲音")
+
+    async def test_07_microphone_no_sound(self):
+        await self.assert_follow_up("麥克風沒有聲音", "麥克風沒有聲音", "其他程式是否也無法使用麥克風")
+
+    async def test_08_device_cannot_charge(self):
+        await self.assert_follow_up("設備無法充電", "設備無法充電", "是否已經換過充電線")
+
+    async def test_09_bluetooth_cannot_connect(self):
+        await self.assert_follow_up("藍牙無法連線", "藍牙無法配對", "是否能被其他手機或電腦搜尋到")
+
+    async def test_10_account_cannot_login(self):
+        await self.assert_follow_up("帳號無法登入", "帳號無法登入", "登入錯誤訊息")
+
+    async def test_11_second_turn_keeps_slow_network_context(self):
+        first = await run_pipeline("網路速度很慢")
+        second = await run_pipeline("其他設備也很慢", first.conversation_context or "")
+        self.assertEqual(second.search.results[0].title, "網路速度很慢")
+        self.assertIn("重新啟動路由器後", second.answer)
+
+    async def test_12_faq_without_follow_up_uses_category_fallback(self):
+        result = await run_pipeline("磁碟空間不足")
+        self.assertEqual(result.search.results[0].title, "磁碟空間不足")
+        self.assertIn("整台電腦都受影響", result.answer)
 
 
 class SafetyTests(unittest.TestCase):

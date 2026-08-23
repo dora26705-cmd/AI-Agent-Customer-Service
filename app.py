@@ -34,8 +34,26 @@ INSUFFICIENT_MESSAGE = (
 SUPPORT_TERMS = {
     "設備", "電腦", "手機", "印表機", "網路", "wifi", "wi-fi", "帳號", "密碼", "登入",
     "藍牙", "藍芽", "螢幕", "鍵盤", "滑鼠", "相機", "麥克風", "喇叭", "usb", "充電",
-    "電源", "軟體", "程式", "系統", "更新", "檔案", "下載", "上傳", "安裝", "通知",
+    "電源", "磁碟", "硬碟", "空間不足", "軟體", "程式", "系統", "更新", "檔案", "下載", "上傳", "安裝", "通知",
     "不能用", "沒反應", "錯誤", "故障", "壞了", "連不上", "打不開", "無法", "失敗",
+}
+
+GENERIC_FOLLOW_UPS = {
+    "網路": "如果問題持續，可以告訴我其他設備是否也有相同情況嗎？",
+    "印表機": "如果問題持續，可以告訴我印表機面板目前顯示什麼狀態嗎？",
+    "電腦": "如果問題持續，可以告訴我是只有這個功能異常，還是整台電腦都受影響嗎？",
+    "手機": "如果問題持續，可以告訴我重新啟動後是否有改善嗎？",
+    "帳號": "如果問題持續，可以告訴我操作到哪一步時無法繼續嗎？",
+}
+
+# 後續回答若命中這些片語，可依上一輪 FAQ 繼續縮小問題範圍。
+CONTEXT_FOLLOW_UP_RULES = {
+    "網路速度很慢": [
+        {
+            "phrases": ("其他設備也很慢", "全部都很慢", "每台都很慢"),
+            "question": "了解，其他設備也有相同情況。請問重新啟動路由器後，速度是否有改善？",
+        }
+    ]
 }
 
 
@@ -55,6 +73,7 @@ class FAQMatch(BaseModel):
     title: str
     answer: str
     score: float
+    follow_up: str | None = None
 
 
 class SearchResult(BaseModel):
@@ -158,6 +177,7 @@ def search_faq(question: str, classification: Classification, context: str = "")
                 title=faq["title"],
                 answer=faq["answer"],
                 score=faq_score(search_text, faq, classification.category),
+                follow_up=faq.get("follow_up"),
             )
             for faq in FAQ_DATA
         ),
@@ -250,7 +270,29 @@ def answer_steps(answer: str) -> list[str]:
     return steps
 
 
-def build_answer(question: str, classification: Classification, search: SearchResult) -> tuple[str, bool]:
+def diagnostic_follow_up(
+    top: FAQMatch,
+    classification: Classification,
+    question: str,
+    context: str,
+) -> str:
+    if context:
+        normalized_question = normalize_text(question)
+        for rule in CONTEXT_FOLLOW_UP_RULES.get(top.title, []):
+            if any(normalize_text(phrase) in normalized_question for phrase in rule["phrases"]):
+                return rule["question"]
+    return top.follow_up or GENERIC_FOLLOW_UPS.get(
+        classification.category,
+        "如果問題持續，可以告訴我完成哪些步驟後仍出現什麼狀況嗎？",
+    )
+
+
+def build_answer(
+    question: str,
+    classification: Classification,
+    search: SearchResult,
+    context: str = "",
+) -> tuple[str, bool]:
     if needs_disambiguation(question, search):
         return ambiguity_response(classification.category), True
 
@@ -259,9 +301,9 @@ def build_answer(question: str, classification: Classification, search: SearchRe
     numbered = "\n".join(f"{index}. {step}" for index, step in enumerate(steps, start=1))
     answer = (
         f"看起來是「{top.title}」的情況。你可以先試試：\n\n{numbered}\n\n"
-        "完成後如果還是不行，請告訴我畫面上的錯誤訊息。"
+        f"{diagnostic_follow_up(top, classification, question, context)}"
     )
-    return answer, False
+    return answer, True
 
 
 def build_context(previous: str, question: str) -> str:
@@ -299,7 +341,7 @@ async def run_pipeline(question: str, context: str = "") -> ChatResponse:
             answer=INSUFFICIENT_MESSAGE,
         )
 
-    answer, should_follow_up = build_answer(question, classification, search)
+    answer, should_follow_up = build_answer(question, classification, search, context)
     return ChatResponse(
         classification=classification,
         search=search,
